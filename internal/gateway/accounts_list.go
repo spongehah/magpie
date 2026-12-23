@@ -198,9 +198,45 @@ type pinTarget struct {
 	provider, user, key string
 }
 
+// directPin resolves a provider/id before building the trace for one
+// subscription with no fallbacks. A name or trace id can match the same
+// header too: keep the ordinary path unless exactly one account answers.
+func directPin(raw, pid string, cs []candidate) []pinTarget {
+	want := pinnedName(raw)
+	name, id, ok := strings.Cut(want, "/")
+	id = strings.TrimSpace(id)
+	if !ok || id == "" || !strings.EqualFold(name, pid) {
+		return nil
+	}
+	// A missing or disabled account gets the usual lookup in pinTo.
+	var user string
+	for _, c := range cs {
+		if c.p.Account == nil {
+			return nil
+		}
+		if strings.EqualFold(c.loginID, id) {
+			if user != "" {
+				return nil
+			}
+			user = c.p.Account.User
+		} else if namedBy(raw, want, c.p.Account.User, c.rest) {
+			return nil
+		}
+	}
+	if user == "" {
+		return nil
+	}
+	// The listed id, including accounts turned off, remains authoritative.
+	ts := pinsOf(pid, id)
+	if len(ts) != 1 || !strings.EqualFold(ts[0].user, user) {
+		return nil
+	}
+	return ts
+}
+
 // pinTargets are the accounts and keys want names by id among the
-// providers of ws. Asked only for a pinned request: it reads logins.json.
-func pinTargets(want string, ws []Weighed) []pinTarget {
+// planned providers. Asked only for a pinned request: it reads logins.json.
+func pinTargets(want string, rows ...[]Weighed) []pinTarget {
 	pid, id, scoped := strings.Cut(want, "/")
 	if !scoped {
 		pid, id = "", want
@@ -211,29 +247,41 @@ func pinTargets(want string, ws []Weighed) []pinTarget {
 	}
 	var out []pinTarget
 	seen := map[string]bool{}
-	for _, w := range ws {
-		if seen[w.Provider] || pid != "" && !strings.EqualFold(pid, w.Provider) {
-			continue
-		}
-		seen[w.Provider] = true
-		p, err := provider.Find(w.Provider)
-		if err != nil {
-			continue
-		}
-		for _, a := range p.AccountIDs() {
-			if !strings.EqualFold(a.ID, id) {
+	for _, ws := range rows {
+		for _, w := range ws {
+			if seen[w.Provider] || pid != "" && !strings.EqualFold(pid, w.Provider) {
 				continue
 			}
-			t := pinTarget{provider: p.ID}
-			if a.Key {
-				t.key = a.ID
-			} else {
-				t.user = a.User
-			}
-			out = append(out, t)
+			seen[w.Provider] = true
+			out = append(out, pinsOf(w.Provider, id)...)
 		}
 	}
 	return out
+}
+
+func pinsOf(pid, id string) []pinTarget {
+	p, err := provider.Find(pid)
+	if err != nil {
+		return nil
+	}
+	var out []pinTarget
+	for _, a := range p.AccountIDs() {
+		if !strings.EqualFold(a.ID, id) {
+			continue
+		}
+		t := pinTarget{provider: p.ID}
+		if a.Key {
+			t.key = a.ID
+		} else {
+			t.user = a.User
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+func namedBy(raw, want, user, traceID string) bool {
+	return strings.EqualFold(want, user) || want == traceID || strings.EqualFold(raw, user) || raw == traceID
 }
 
 // pinnedBy says w, with c its candidate when there is one, is an account
@@ -305,6 +353,7 @@ func pinOff(raw, want string, targets []pinTarget, cands []candidate, pl planned
 			if i := slices.IndexFunc(cands, func(c candidate) bool { return strings.EqualFold(c.p.ID, p.ID) && c.model == w.Model }); i >= 0 {
 				c = cands[i]
 			}
+			c.loginID = "" // the planned candidate was a different account
 			c.p, c.rest, c.rank, c.capped, c.noURL, c.reserve, c.seats, c.off = o.Provider, p.ID, 0, nil, "", 0, nil, true
 			served := o.KeyID
 			switch {

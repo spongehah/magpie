@@ -743,6 +743,8 @@ type AutoReset struct {
 }
 
 type planned struct {
+	// pin is the scoped account already resolved for the trace (directPin).
+	pin         []pinTarget
 	order, left []Weighed
 	// held: the accounts left out (in left) as they won't spend their
 	// credits, for one that spends its resets by itself to spend one
@@ -795,17 +797,23 @@ func weighed(c candidate, p provider.Provider, wg weighing, fallback bool, from 
 		w.Kind = "provider"
 	}
 	if c.p.Account != nil || c.p.Key != "" {
-		w.AccountID = c.p.AccountID()
+		w.AccountID = c.accountID()
 	}
+	// Affinity and routing still see every candidate. Only the rows
+	// pinTo can keep need the rest of the trace.
+	detail := wg.traceUser == "" || strings.EqualFold(w.Who, wg.traceUser)
 	if l, ok := wg.lefts[c.allowanceKey()]; ok {
+		w.WeekLow = l.weekLow && keepsWeek(p.Routing)
 		w.Known, w.Used, w.Renews, w.Pace, w.Credits, w.CreditsFirst = true, l.used, l.renews, l.pace, l.credits, l.first
 		w.CreditsLast = wg.behind[c.rest]
+		if !detail {
+			return w
+		}
 		w.Unreached, w.Soon = l.unreached, l.soon
 		if !l.lapse.IsZero() {
 			lp := l.lapse
 			w.Lapse = &lp
 		}
-		w.WeekLow = l.weekLow && keepsWeek(p.Routing)
 		if !l.fullest.IsZero() {
 			ur := l.fullest
 			w.UsedRenews = &ur
@@ -833,6 +841,8 @@ func weighed(c candidate, p provider.Provider, wg weighing, fallback bool, from 
 		if rs := l.restarts; !rs.IsZero() && len(l.soon) > 0 && rs.Equal(l.soon[0]) {
 			w.Restarts = &rs
 		}
+	} else if !detail {
+		return w
 	} else if wg.lefts != nil {
 		w.Learns = learns(c, wg.lefts)
 	}

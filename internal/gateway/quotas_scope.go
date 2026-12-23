@@ -184,6 +184,11 @@ func (s *quotaScope) providers() []string {
 // account says the key may be told provider id's account or key a: one
 // it may use, serving a model of the provider the key may use.
 func (s *quotaScope) account(id string, a provider.AccountRef) bool {
+	return s.accountOn(id, a, nil)
+}
+
+// accountOn uses the provider already read for a pin when available.
+func (s *quotaScope) accountOn(id string, a provider.AccountRef, p *provider.Provider) bool {
 	if s == nil {
 		return true
 	}
@@ -193,9 +198,12 @@ func (s *quotaScope) account(id string, a provider.AccountRef) bool {
 	if s.every[id] {
 		return true
 	}
-	p, err := provider.Find(id)
-	if err != nil {
-		return false
+	if p == nil {
+		var err error
+		p, err = provider.Find(id)
+		if err != nil {
+			return false
+		}
 	}
 	ref := a.User
 	if a.Key {

@@ -82,6 +82,10 @@ func (p Provider) AccountsFor(model string, held func(AccountOn) bool) (out, lef
 		})
 	}
 	own := p.OwnModelID(model)
+	lists := func(a *Account) bool { return a.Lists(own) }
+	if p.IsPlugin() && len(all) > 1 {
+		lists = p.Account.pluginListings(own)
+	}
 	var lacking []AccountOn
 	for _, a := range all {
 		// a model the vendor refused the account lately as one its plan
@@ -89,7 +93,7 @@ func (p Provider) AccountsFor(model string, held func(AccountOn) bool) (out, lef
 		// is not its, whatever its list says: it is asked only after
 		// those that list it, as one whose list lacks it (#9749)
 		// one the user added the model to has it, whatever its list says
-		if p.accountAdds(a.Account.User, model) || a.Account.Lists(own) && !a.Account.refused(own) {
+		if p.accountAdds(a.Account.User, model) || lists(a.Account) && !a.Account.refused(own) {
 			out = append(out, a)
 		} else {
 			lacking = append(lacking, a)

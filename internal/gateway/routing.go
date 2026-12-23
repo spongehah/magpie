@@ -4026,7 +4026,8 @@ func route(p provider.Provider, cs []candidate, model string, from provider.Prot
 // its allowance each account has used and when that renews, and the tokens
 // each served lately. The routing trace shows the same.
 type weighing struct {
-	lefts map[allowanceKey]left // the allowance of each account and model
+	traceUser string                // when pinned directly, the only account whose details the trace keeps
+	lefts     map[allowanceKey]left // the allowance of each account and model
 
 	tokens map[string]float64 // least used: tokens each served lately
 

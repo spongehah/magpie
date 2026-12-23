@@ -52,9 +52,10 @@ const fallbackCooldown = time.Minute
 var groupBudget = 540 * time.Second
 
 type candidate struct {
-	p     provider.Provider
-	model string
-	rest  string // what rests after a failure: the provider, or one of its keys
+	loginID string // stable id from this pass over the provider's accounts
+	p       provider.Provider
+	model   string
+	rest    string // what rests after a failure: the provider, or one of its keys
 	// effort is the reasoning the group's member it is of is fixed at
 	// ("provider/model:low"); "" for one that follows the agent or the group
 	effort string
@@ -475,6 +476,13 @@ func accountsOn(p provider.Provider, model string) []candidate {
 	return all
 }
 
+func (c candidate) accountID() string {
+	if c.loginID != "" {
+		return c.loginID
+	}
+	return c.p.AccountID()
+}
+
 // accountCandidate is a of p's accounts as a candidate for model.
 func accountCandidate(p provider.Provider, a provider.AccountOn, model string, capped *capHold) candidate {
 	rest := p.ID
@@ -521,18 +529,31 @@ func perKeyEvery(p provider.Provider, model string, from provider.Protocol) (out
 			}
 			return h != nil
 		})
+		// Every trace row and account restriction asks for the same id.
+		// Keep it on the candidate for the lifetime of this plan.
+		var id func(string) string
+		if len(on)+len(unlisted)+len(off) > 1 {
+			id = p.LoginIDLookup()
+		}
+		makeCandidate := func(a provider.AccountOn, h *capHold) candidate {
+			c := accountCandidate(p, a, model, h)
+			if id != nil && a.Account.User != "" {
+				c.loginID = id(a.Account.User)
+			}
+			return c
+		}
 		for _, a := range on {
-			c := accountCandidate(p, a, model, nil)
+			c := makeCandidate(a, nil)
 			c.pastCap = past[a.Rank]
 			out = append(out, c)
 		}
 		for _, a := range unlisted {
-			c := accountCandidate(p, a, model, nil)
+			c := makeCandidate(a, nil)
 			c.pastCap = past[a.Rank]
 			left = append(left, c)
 		}
 		for _, a := range off {
-			barred = append(barred, accountCandidate(p, a, model, caps[a.Rank]))
+			barred = append(barred, makeCandidate(a, caps[a.Rank]))
 		}
 		return out, nil, left, barred
 	}
@@ -660,20 +681,26 @@ func (s *Server) candidates(p provider.Provider, model string, from provider.Pro
 // plan is candidates, and for the routing trace what each stood where it
 // did by, and those left out.
 func (s *Server) plan(p provider.Provider, model string, from provider.Protocol) ([]candidate, planned) {
-	return s.planPaused(p, model, from, nil)
+	return s.planPaused(p, model, from, nil, "")
 }
 
 // planPaused is plan, a routing group among the fallbacks (01huadalang on
 // Discord) less the models paused leaves out of it: its pause rules, as
 // a request to the group would have them; nil pauses none.
-func (s *Server) planPaused(p provider.Provider, model string, from provider.Protocol, paused func(provider.Group, []provider.Member) []provider.Member) ([]candidate, planned) {
+func (s *Server) planPaused(p provider.Provider, model string, from provider.Protocol, paused func(provider.Group, []provider.Member) []provider.Member, pin string) ([]candidate, planned) {
 	var pl planned
+	fallbacks := provider.Fallbacks(p)
 	add := func(q provider.Provider, m string, fallback bool) []candidate {
 		cs, aside, left, barred := perKeyBarred(q, m, from)
 		pl.left = append(pl.left, barredOf(barred, q, fallback, from, nil)...)
 		pl.held = append(pl.held, creditsHeld(barred)...)
 		pl.capped = append(pl.capped, capHeldOnly(barred)...)
 		cs, wg := weigh(q, cs, m, from)
+		if pin != "" && len(fallbacks) == 0 && len(cs) > 1 && q.Account != nil {
+			if pl.pin = directPin(pin, q.ID, cs); len(pl.pin) == 1 {
+				wg.traceUser = pl.pin[0].user
+			}
+		}
 		for i, c := range cs {
 			w := weighed(c, q, wg, fallback, from)
 			w.Turn = i == 0 && goesRound(q.Routing) && len(cs) > 1
@@ -704,7 +731,7 @@ func (s *Server) planPaused(p provider.Provider, model string, from provider.Pro
 	// fallback's own fallbacks are never followed, so neither list can
 	// lead back to one tried already
 	everyAt := -1
-	for n, id := range provider.Fallbacks(p) {
+	for n, id := range fallbacks {
 		if n == len(p.Fallback) {
 			everyAt = len(out)
 		}
@@ -1721,7 +1748,7 @@ func barredOf(cs []candidate, q provider.Provider, fallback bool, from provider.
 				w.CapBack = &h.back
 			}
 		} else {
-			w.Barred, w.barredAccount = true, [2]string{c.p.ID, c.p.AccountID()}
+			w.Barred, w.barredAccount = true, [2]string{c.p.ID, w.AccountID}
 		}
 		out = append(out, w)
 	}
@@ -6681,10 +6708,11 @@ func pinTo(raw string, cands []candidate, pl planned, from provider.Protocol, of
 	// so a held key learns nothing of one by naming it
 	notFound := func() string {
 		// each as the header takes it, with the name the user gave it beside
-		var have, said []string
+		have := map[string]bool{}
+		var said []string
 		for _, w := range append(slices.Clone(pl.order), pl.left...) {
-			if (w.Kind == "account" || w.Kind == "key") && w.Who != "" && told(w) && !slices.Contains(have, w.Who) {
-				have = append(have, w.Who)
+			if (w.Kind == "account" || w.Kind == "key") && w.Who != "" && told(w) && !have[w.Who] {
+				have[w.Who] = true
 				s := w.Who
 				if n := w.shown(); n != w.Who {
 					s += " (" + n + ")"
@@ -6700,9 +6728,12 @@ func pinTo(raw string, cands []candidate, pl planned, from provider.Protocol, of
 	}
 	// by its stable id too, as AccountsPath lists it: "<provider>/<id>",
 	// or the id alone; a key so, whatever it is named
-	targets := pinTargets(want, append(slices.Clone(pl.order), pl.left...))
+	targets := pl.pin
+	if targets == nil {
+		targets = pinTargets(want, pl.order, pl.left)
+	}
 	match := func(w Weighed, c *candidate) bool {
-		return strings.EqualFold(want, w.Who) || want == w.ID || strings.EqualFold(raw, w.Who) || raw == w.ID || pinnedBy(targets, w, c)
+		return namedBy(raw, want, w.Who, w.ID) || pinnedBy(targets, w, c)
 	}
 	var out []candidate
 	var order []Weighed

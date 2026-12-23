@@ -1395,13 +1395,15 @@ func Cached() []Provider {
 		if !on[p.Spec] {
 			continue
 		}
-		was := p.Accounts
+		// Match the last lists to today's sign-ins by key in one pass.
+		was := make(map[string]*Account, len(p.Accounts))
+		for i := range p.Accounts {
+			was[p.Accounts[i].Key] = &p.Accounts[i]
+		}
 		p.Accounts = accountsOf(auth, p.ID)
 		for i, a := range p.Accounts {
-			for _, w := range was {
-				if w.Key == a.Key {
-					p.Accounts[i].Models, p.Accounts[i].FellBack, p.Accounts[i].ListError = w.Models, w.FellBack, w.ListError
-				}
+			if w := was[a.Key]; w != nil {
+				p.Accounts[i].Models, p.Accounts[i].FellBack, p.Accounts[i].ListError = w.Models, w.FellBack, w.ListError
 			}
 		}
 		p.SignedIn = len(p.Accounts) > 0

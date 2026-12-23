@@ -30,6 +30,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/catalog"
@@ -233,7 +234,7 @@ func loginID(l savedLogin) string {
 // for an account whose logins haven't been written since — and for an
 // agent that keeps its accounts elsewhere, made of the name always.
 func LoginID(agent, user string) string {
-	for _, l := range readLogins() {
+	for _, l := range sharedLogins() {
 		if l.Agent == agent && accountKey(l.User) == accountKey(user) {
 			return loginID(l)
 		}
@@ -282,6 +283,9 @@ func parseLogins(b []byte) ([]savedLogin, error) {
 				}
 			}
 		}
+	}
+	if len(out) > 1 && distinctLogins(out) {
+		return nameCopilots(out), nil
 	}
 	return nameAlike(dedupeLogins(out)), nil
 }
@@ -543,6 +547,47 @@ func upsertLogin(ls []savedLogin, l savedLogin) []savedLogin {
 	return append(ls, l)
 }
 
+// FoldAccountName gives strings.EqualFold's equivalence classes, including
+// non-ASCII names for which lowercasing changes the match.
+func FoldAccountName(s string) string {
+	return strings.Map(func(r rune) rune {
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return next
+			}
+			r = next
+		}
+	}, s)
+}
+
+// distinctLogins rules out both kinds of collisions before doing the
+// pairwise comparisons in dedupeLogins and codexName. A login without a
+// complete identity can match only by name. On any possible collision
+// keep the usual merge and naming rules, including their order.
+func distinctLogins(ls []savedLogin) bool {
+	names := map[[2]string]bool{}
+	seats := map[[3]string]bool{}
+	for _, l := range ls {
+		if !slices.Contains(loginAgents, l.Agent) {
+			continue
+		}
+		name := [2]string{l.Agent, FoldAccountName(l.User)}
+		if names[name] {
+			return false
+		}
+		names[name] = true
+		if email, org := loginSeat(l); email != "" && org != "" {
+			seat := [3]string{l.Agent, FoldAccountName(email), org}
+			if seats[seat] {
+				return false
+			}
+			seats[seat] = true
+		}
+	}
+	return true
+}
+
 // dedupeLogins keeps one record per Claude or Codex account, which
 // sameLogin tells by email and organization or workspace. Other agents'
 // accounts are told by name alone: a Grok account magpie signed in and the
@@ -593,19 +638,22 @@ func sameLogin(a, b savedLogin) bool {
 	if a.Agent != b.Agent {
 		return false
 	}
-	var ea, oa, eb, ob string
-	switch a.Agent {
-	case "claude":
-		ea, oa = claudeWho(a.Profile)
-		eb, ob = claudeWho(b.Profile)
-	case "codex":
-		ea, oa = codexWho(a.Auth)
-		eb, ob = codexWho(b.Auth)
-	}
+	ea, oa := loginSeat(a)
+	eb, ob := loginSeat(b)
 	if ea != "" && eb != "" && oa != "" && ob != "" {
 		return strings.EqualFold(ea, eb) && oa == ob
 	}
 	return strings.EqualFold(a.User, b.User)
+}
+
+func loginSeat(l savedLogin) (email, org string) {
+	switch l.Agent {
+	case "claude":
+		return claudeWho(l.Profile)
+	case "codex":
+		return codexWho(l.Auth)
+	}
+	return "", ""
 }
 
 // codexWho reads the email and workspace of a Codex auth.json. What it
@@ -713,6 +761,12 @@ func nameAlike(ls []savedLogin) []savedLogin {
 		if ls[i].Agent == "codex" {
 			ls[i].User = codexName(ls[:i], ls[i])
 		}
+	}
+	return nameCopilots(ls)
+}
+
+func nameCopilots(ls []savedLogin) []savedLogin {
+	for i := range ls {
 		if ls[i].Agent == "copilot" {
 			if now := copilotSavedName(ls[i]); now != ls[i].User {
 				ls[i].renameTo(now)

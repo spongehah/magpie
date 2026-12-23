@@ -698,13 +698,37 @@ func pluginServedCatalog(pp plugin.Provider, keys []string) []catalog.Model {
 	return slices.DeleteFunc(all, func(m catalog.Model) bool { return !listed[m.ID] })
 }
 
+// listedPlugin takes the latest lists, which may have changed since the
+// account was made.
+func (a *Account) listedPlugin() plugin.Provider {
+	pp := *a.plugin
+	if cur, ok := PluginOf(PluginID(pp.ID)); ok {
+		return cur
+	}
+	return pp
+}
+
+// pluginListings is pluginLists for a whole pool. Read the plugin once
+// and look up each account by key instead of scanning the pool for each.
+func (a *Account) pluginListings(model string) func(*Account) bool {
+	pp := a.listedPlugin()
+	lists := make(map[string][]string, len(pp.Accounts))
+	for _, ac := range pp.Accounts {
+		if ms := toldList(ac); ms != nil && lists[ac.Key] == nil {
+			lists[ac.Key] = ms
+		}
+	}
+	now, renamed := pluginNowID(pp, model)
+	return func(ac *Account) bool {
+		ms := lists[ac.pluginKey]
+		return ms == nil || slices.Contains(ms, model) || renamed && slices.Contains(ms, now)
+	}
+}
+
 // pluginLists is whether a plugin's account serves model, as the plugin
 // last told its list; one it told none of serves all of the provider's.
 func (a *Account) pluginLists(model string) bool {
-	pp := *a.plugin
-	if cur, ok := PluginOf(PluginID(pp.ID)); ok {
-		pp = cur
-	}
+	pp := a.listedPlugin()
 	for _, ac := range pp.Accounts {
 		if ac.Key == a.pluginKey && toldList(ac) != nil {
 			if slices.Contains(ac.Models, model) {

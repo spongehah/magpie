@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -187,5 +188,69 @@ func TestAccountPinnedPercentEncoded(t *testing.T) {
 	}
 	if got := pinnedName("%E5%8C"); got != "%E5%8C" {
 		t.Errorf("pinnedName(half a rune) = %q", got)
+	}
+}
+
+// A scoped pin keeps every candidate for routing but only its own trace
+// details. A bare id, a fallback, or a second match needs the whole plan.
+func TestDirectPinTrace(t *testing.T) {
+	twoAccounts(t)
+	p, err := provider.Find("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := provider.LoginID("codex", "spare@example.com")
+	raw := url.PathEscape("codex/" + id)
+	s := New()
+	cs, pl := s.planPaused(*p, "gpt-5.5", provider.Responses, nil, raw)
+	if len(cs) != 2 || len(pl.pin) != 1 || pl.pin[0].user != "spare@example.com" {
+		t.Fatalf("planned %d accounts, pin %+v", len(cs), pl.pin)
+	}
+	got, kept, status, msg := pinTo(raw, cs, pl, provider.Responses, true, nil)
+	if status != 0 || len(got) != 1 || kept.order[0].AccountID != id {
+		t.Fatalf("pin got %d candidates, %d %s", len(got), status, msg)
+	}
+	if directPin(id, p.ID, cs) != nil {
+		t.Fatal("bare id resolved early")
+	}
+	p.Fallback = []string{"another/m"}
+	if _, other := s.planPaused(*p, "gpt-5.5", provider.Responses, nil, raw); other.pin != nil {
+		t.Fatal("a provider with a fallback resolved its pin early")
+	}
+	for i := range cs {
+		if cs[i].p.Account.User != "spare@example.com" {
+			cs[i].rest = "codex/" + id
+		}
+	}
+	if directPin(raw, p.ID, cs) != nil {
+		t.Fatal("ignored a competing trace id")
+	}
+}
+
+func TestPinnedTraceOnlyDetailsTheMatch(t *testing.T) {
+	wg := weighing{traceUser: "selected", lefts: map[allowanceKey]left{}}
+	due := time.Now().Add(time.Hour)
+	details := 0
+	for i := range 1000 {
+		user := fmt.Sprintf("other-%d", i)
+		if i == 999 {
+			user = "selected"
+		}
+		p := provider.Provider{ID: "pool", Account: &provider.Account{User: user}}
+		c := candidate{p: p, loginID: user, rest: "pool@" + user, model: "m"}
+		wg.lefts[c.allowanceKey()] = left{used: 80, due: due, first: true}
+		w := weighed(c, p, wg, false, provider.Chat)
+		if !w.Known || w.Used != 80 || !w.CreditsFirst || w.AccountID != user {
+			t.Fatalf("lost routing information for %q", user)
+		}
+		if w.Due != nil {
+			details++
+			if user != "selected" || !w.Due.Equal(due) {
+				t.Fatalf("unexpected trace detail for %q", user)
+			}
+		}
+	}
+	if details != 1 {
+		t.Fatalf("%d complete rows for one pinned account", details)
 	}
 }

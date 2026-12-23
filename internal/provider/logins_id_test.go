@@ -32,3 +32,32 @@ func TestLoginIDStable(t *testing.T) {
 		t.Fatal("another account had the same id")
 	}
 }
+
+// A pin asks for every account's id, including accounts turned off. The
+// first spelling and plan win, and a rename must keep the saved id.
+func TestAccountIDsReadLoginsOnce(t *testing.T) {
+	isolate(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	ls := []savedLogin{
+		{Agent: "other", User: "renamed@example.com", ID: "other"},
+		{Agent: "test-agent", User: "RENAMED@example.com", ID: "original"},
+		{Agent: "test-agent", User: "spare@example.com", ID: "spare"},
+		{Agent: "test-agent", User: "third@example.com", ID: "third", On: true},
+	}
+	if err := writeLogins(ls); err != nil {
+		t.Fatal(err)
+	}
+	p := Provider{ID: "test-agent", Account: &Account{Agent: "test-agent", User: "renamed@example.com", Plan: "pro"}}
+	defer Hold()()
+	Logins("test-agent") // let discovery finish before holding the list
+	Logins("test-agent")
+	before := loginsCopied.Load()
+	got := p.AccountIDs()
+	if len(got) != 3 || got[0] != (AccountRef{ID: "original", User: "renamed@example.com", Plan: "pro"}) || got[1].ID != "spare" || got[2].ID != "third" {
+		t.Fatalf("account ids: %+v", got)
+	}
+	if n := loginsCopied.Load() - before; n > 1 {
+		t.Fatalf("listing %d accounts copied logins %d times", len(got), n)
+	}
+}

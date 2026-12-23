@@ -275,19 +275,52 @@ func (p Provider) AccountIDs() []AccountRef {
 		}
 		return out
 	}
-	agent := p.Account.Agent
-	if p.IsPlugin() {
-		agent = p.ID
-	}
-	if p.Account.User != "" {
-		out = append(out, AccountRef{ID: LoginID(agent, p.Account.User), User: p.Account.User, Plan: p.Account.Plan})
-	}
-	for _, l := range Logins(agent) {
-		if !slices.ContainsFunc(out, func(r AccountRef) bool { return accountKey(r.User) == accountKey(l.User) }) {
-			out = append(out, AccountRef{ID: LoginID(agent, l.User), User: l.User, Plan: l.Plan})
+	logins := Logins(p.loginAgent())
+	id := p.LoginIDLookup()
+	seen := make(map[string]bool, len(logins))
+	add := func(user, plan string) {
+		key := accountKey(user)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, AccountRef{ID: id(user), User: user, Plan: plan})
 		}
 	}
+	if p.Account.User != "" {
+		add(p.Account.User, p.Account.Plan)
+	}
+	for _, l := range logins {
+		add(l.User, l.Plan)
+	}
 	return out
+}
+
+func (p Provider) loginAgent() string {
+	if p.IsPlugin() {
+		return p.ID
+	}
+	return p.Account.Agent
+}
+
+// LoginIDLookup is LoginID for a pass over one subscription's accounts.
+// Read the logins once, after listing the accounts (which can reconcile
+// them), and keep the first match just as LoginID does.
+func (p Provider) LoginIDLookup() func(string) string {
+	agent := p.loginAgent()
+	ids := map[string]string{}
+	for _, l := range sharedLogins() {
+		if l.Agent == agent {
+			key := accountKey(l.User)
+			if _, ok := ids[key]; !ok {
+				ids[key] = loginID(l)
+			}
+		}
+	}
+	return func(user string) string {
+		if id, ok := ids[accountKey(user)]; ok {
+			return id
+		}
+		return loginID(savedLogin{Agent: agent, User: user})
+	}
 }
 
 // ResolveAccount is the entry "<provider>/<id>" an account list — a
@@ -316,11 +349,7 @@ func ResolveAccount(pid, ref string) (string, error) {
 // a key's fingerprint.
 func (p Provider) AccountID() string {
 	if a := p.Account; a != nil && a.User != "" {
-		agent := a.Agent
-		if p.IsPlugin() {
-			agent = p.ID
-		}
-		return LoginID(agent, a.User)
+		return LoginID(p.loginAgent(), a.User)
 	}
 	return KeyID(p.Key)
 }

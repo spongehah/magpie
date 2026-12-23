@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -197,5 +198,45 @@ func TestRemovedAccountIsNotRemembered(t *testing.T) {
 	}
 	if !saved {
 		t.Fatal("bringing the account back should save its sign-in again")
+	}
+}
+
+// An email can name more than one workspace and one seat can have
+// different saved names. Either collision needs the full comparison.
+func TestDistinctLogins(t *testing.T) {
+	seat := func(user, email, workspace string) savedLogin {
+		token := fakeJWT(map[string]any{"email": email})
+		b, err := json.Marshal(map[string]any{"tokens": map[string]string{"id_token": token, "account_id": workspace}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return savedLogin{Agent: "codex", User: user, Auth: b}
+	}
+	a := seat("K", "one@example.com", "first")
+	for _, tc := range []struct {
+		b        savedLogin
+		distinct bool
+	}{
+		{seat("other", "ONE@example.com", "first"), false},
+		{seat("K", "one@example.com", "second"), false},
+		{seat("other", "one@example.com", "second"), true},
+		{savedLogin{Agent: "codex", User: "k", Auth: json.RawMessage("{}")}, false},
+		{savedLogin{Agent: "claude", User: "k", Auth: json.RawMessage("{}")}, true},
+	} {
+		ls := []savedLogin{a, tc.b}
+		if distinctLogins(ls) != tc.distinct {
+			t.Errorf("second account %q, want distinct=%v", tc.b.User, tc.distinct)
+		}
+		b, err := json.Marshal(ls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := parseLogins(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := nameAlike(dedupeLogins(ls)); !reflect.DeepEqual(got, want) {
+			t.Fatalf("changed how %q and %q are named or merged", a.User, tc.b.User)
+		}
 	}
 }

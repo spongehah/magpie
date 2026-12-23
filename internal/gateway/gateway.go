@@ -4420,6 +4420,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	}
 	// the primary, then its fallbacks while it can't take the request and
 	// nothing has been sent yet
+	pin := strings.TrimSpace(r.Header.Get(AccountHeader))
 	var cands []candidate
 	var pl planned
 	var group *GroupRef
@@ -4453,7 +4454,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			kept, _ := provider.PausedOut(fg, fms, ruleAgent, folder, ruleClock())
 			return kept
 		}
-		cands, pl = s.planPaused(p, model, from, pausedIn)
+		direct := ""
+		if !keyHeld && !accHeld && mode != provider.AffinityStrict && handedOnOf(r) == nil {
+			direct = pin
+		}
+		cands, pl = s.planPaused(p, model, from, pausedIn, direct)
 		if onlyEveryOnes(cands) && len(pl.capped) > 0 && !p.CapStop && !namedProvider(r, call.Model) || handedOnOf(r) != nil {
 			// every account held at the usage cap the user set, or Codex's
 			// own sign-in handed on (codexFallBack), and no fallback of its
@@ -4467,7 +4472,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// Codex's auto-review on codex-auto-review, which no group has,
 			// goes on where its conversation's turns go (codexReviewAfter)
 			if q, ok := groupsAfter(p, model, s.codexReviewAfter(r, p, model, body)...); ok {
-				cands, pl = s.planPaused(q, model, from, pausedIn)
+				cands, pl = s.planPaused(q, model, from, pausedIn, "")
 			}
 		}
 		if handedOnOf(r) != nil {
@@ -4871,7 +4876,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			return
 		}
 	}
-	pin := strings.TrimSpace(r.Header.Get(AccountHeader))
 	if pin != "" {
 		var status int
 		var msg string

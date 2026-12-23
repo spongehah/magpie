@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/provider"
@@ -44,40 +43,67 @@ func pinScopeOf(r *http.Request) *pinScope {
 		}
 		return nil
 	}
-	use := func(w Weighed) bool { return pinAllows(who, w) }
+	refs := pinRefs{}
+	use := func(w Weighed) bool { return refs.allows(who, w) }
 	if !who.Quotas || !local(r) && !sharedWith(r) {
 		return &pinScope{name: none, use: use}
 	}
 	scope := newQuotaScope(who, provider.Catalog())
-	return &pinScope{name: func(w Weighed) bool { return scope.weighed(w) && use(w) }, use: use}
+	return &pinScope{name: func(w Weighed) bool { return scope.weighed(w, refs) && use(w) }, use: use}
+}
+
+// A failed pin may name every account. Resolve a name or id as
+// provider.ResolveAccount does, keeping the first match in list order,
+// but only build the list once per provider for the request.
+type pinRefs map[string]pinProvider
+
+type pinProvider struct {
+	p      *provider.Provider
+	byName map[string]provider.AccountRef
+}
+
+func (refs pinRefs) lookup(w Weighed) (*provider.Provider, provider.AccountRef, bool) {
+	if w.Who == "" {
+		return nil, provider.AccountRef{}, false
+	}
+	entry, ok := refs[w.Provider]
+	if !ok {
+		entry.byName = map[string]provider.AccountRef{}
+		if p, err := provider.Find(w.Provider); err == nil {
+			entry.p = p
+			for _, a := range p.AccountIDs() {
+				for _, name := range []string{a.ID, a.User} {
+					key := provider.FoldAccountName(name)
+					if _, seen := entry.byName[key]; !seen {
+						entry.byName[key] = a
+					}
+				}
+			}
+		}
+		refs[w.Provider] = entry
+	}
+	a, ok := entry.byName[provider.FoldAccountName(w.Who)]
+	return entry.p, a, ok
 }
 
 // weighed says the key may be told w's account or key by name, as the
 // accounts list tells it (quotaScope.account): of a provider it may use
 // some models of alone, only one that serves one of them.
-func (s *quotaScope) weighed(w Weighed) bool {
+func (s *quotaScope) weighed(w Weighed, refs pinRefs) bool {
 	if !s.provider(w.Provider) {
 		return false
 	}
 	if s.every[w.Provider] {
 		return true
 	}
-	p, err := provider.Find(w.Provider)
-	if err != nil || w.Who == "" {
-		return false
-	}
-	for _, a := range p.AccountIDs() {
-		if strings.EqualFold(a.ID, w.Who) || strings.EqualFold(a.User, w.Who) {
-			return s.account(w.Provider, a)
-		}
-	}
-	return false
+	p, a, ok := refs.lookup(w)
+	return ok && s.accountOn(w.Provider, a, p)
 }
 
-// pinAllows says who may use w's account or key, as accountAllowed says
+// allows says who may use w's account or key, as accountAllowed says
 // it of a candidate: by its stable id, or a key's fingerprint, found from
 // the name routing weighed it by. One not found is not allowed.
-func pinAllows(who access.Identity, w Weighed) bool {
+func (refs pinRefs) allows(who access.Identity, w Weighed) bool {
 	if w.Held {
 		return false
 	}
@@ -87,10 +113,6 @@ func pinAllows(who access.Identity, w Weighed) bool {
 	if w.Kind != "account" && w.Kind != "key" || w.Who == "" {
 		return false
 	}
-	ref, err := provider.ResolveAccount(w.Provider, w.Who)
-	if err != nil {
-		return false
-	}
-	pid, id, _ := strings.Cut(ref, "/")
-	return who.AllowsAccount(pid, id)
+	p, a, ok := refs.lookup(w)
+	return ok && who.AllowsAccount(p.ID, a.ID)
 }

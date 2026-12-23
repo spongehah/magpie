@@ -663,7 +663,7 @@ func accountAllowed(who access.Identity, c candidate) bool {
 			return false
 		}
 	}
-	return who.AllowsAccount(c.p.ID, c.p.AccountID())
+	return who.AllowsAccount(c.p.ID, c.accountID())
 }
 
 // heldByGroup is r with its caller held to the routing group g's own
@@ -726,7 +726,7 @@ func heldByGroupAt(r *http.Request, id string) *http.Request {
 // or key out — by AllowsAccount, a gateway key's rule; "" for none.
 func groupHeld(c candidate, gs []provider.Group) string {
 	for _, g := range gs {
-		if len(g.Accounts) > 0 && !(access.Identity{Accounts: g.Accounts}).AllowsAccount(c.p.ID, c.p.AccountID()) {
+		if len(g.Accounts) > 0 && !(access.Identity{Accounts: g.Accounts}).AllowsAccount(c.p.ID, c.accountID()) {
 			return cmp.Or(g.Name, g.ID)
 		}
 	}
@@ -737,7 +737,7 @@ func groupHeld(c candidate, gs []provider.Group) string {
 // an account of its own (Member.Account, EastonXvii on X) other than c's;
 // "" when it names none or c's.
 func memberHeld(c candidate, m provider.Member, g provider.Group) string {
-	if m.Account == "" || (access.Identity{Accounts: []string{m.Account}}).AllowsAccount(c.p.ID, c.p.AccountID()) {
+	if m.Account == "" || (access.Identity{Accounts: []string{m.Account}}).AllowsAccount(c.p.ID, c.accountID()) {
 		return ""
 	}
 	if len(m.Via) > 0 {
